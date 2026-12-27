@@ -1,0 +1,20 @@
+name: Simulator self-test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Install headless dependencies
+        run: python -m pip install "numpy>=1.24" "opencv-python-headless>=4.8"
+      - name: Run built-in self-test
+        run: python demo.py --self-test

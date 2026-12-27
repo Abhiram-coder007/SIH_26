@@ -99,7 +99,10 @@ class TargetMotion:
         # acquisition demonstration. It is often initially outside the FOV.
         self.x = self.rng.uniform(TARGET_SIZE / 2.0, SCREEN_SIZE - TARGET_SIZE / 2.0)
         self.y = self.rng.uniform(TARGET_SIZE / 2.0, SCREEN_SIZE - TARGET_SIZE / 2.0)
-        self.vx, self.vy = 180.0, 145.0  # screen pixels (model units) per second
+        random_heading = self.rng.uniform(0.0, 2.0 * math.pi)
+        random_speed = self.rng.uniform(120.0, 220.0)
+        self.vx = random_speed * math.cos(random_heading)
+        self.vy = random_speed * math.sin(random_heading)
 
     def update(self, dt: float) -> tuple[float, float]:
         self.t += dt
@@ -126,21 +129,43 @@ class TargetMotion:
             angle = 2.0 * math.pi * 3.0 * self.t / 18.0
             self.x = 1000.0 + radius * math.cos(angle)
             self.y = 1000.0 + radius * math.sin(angle)
-        else:
-            # Bounded, randomly perturbed velocity in units/second.
-            self.vx += self.rng.uniform(-45.0, 45.0) * dt
-            self.vy += self.rng.uniform(-45.0, 45.0) * dt
+        else:  # RANDOM
+            # Correlated random walk: random acceleration continuously bends
+            # the path instead of creating long straight lines and reflections.
+            ax = self.rng.uniform(-900.0, 900.0)
+            ay = self.rng.uniform(-900.0, 900.0)
+            soft_edge = 180.0
+            inward_push = 2200.0
+            if self.x < soft_edge:
+                ax += inward_push * (soft_edge - self.x) / soft_edge
+            elif self.x > SCREEN_SIZE - soft_edge:
+                ax -= inward_push * (self.x - (SCREEN_SIZE - soft_edge)) / soft_edge
+            if self.y < soft_edge:
+                ay += inward_push * (soft_edge - self.y) / soft_edge
+            elif self.y > SCREEN_SIZE - soft_edge:
+                ay -= inward_push * (self.y - (SCREEN_SIZE - soft_edge)) / soft_edge
+            self.vx += ax * dt
+            self.vy += ay * dt
             speed = math.hypot(self.vx, self.vy)
             if speed > 260.0:
                 self.vx *= 260.0 / speed
                 self.vy *= 260.0 / speed
+            elif speed < 90.0:
+                heading = math.atan2(self.vy, self.vx) if speed > 1e-6 else self.rng.uniform(0.0, 2.0 * math.pi)
+                self.vx, self.vy = 90.0 * math.cos(heading), 90.0 * math.sin(heading)
             self.x += self.vx * dt
             self.y += self.vy * dt
             margin = TARGET_SIZE / 2.0
-            if not margin <= self.x <= SCREEN_SIZE - margin:
-                self.x = min(SCREEN_SIZE - margin, max(margin, self.x)); self.vx *= -1
-            if not margin <= self.y <= SCREEN_SIZE - margin:
-                self.y = min(SCREEN_SIZE - margin, max(margin, self.y)); self.vy *= -1
+            # Last-resort safety clamp. The soft-edge steering normally turns
+            # the target inward before it reaches a boundary.
+            if self.x < margin:
+                self.x = margin; self.vx = abs(self.vx) + 30.0
+            elif self.x > SCREEN_SIZE - margin:
+                self.x = SCREEN_SIZE - margin; self.vx = -abs(self.vx) - 30.0
+            if self.y < margin:
+                self.y = margin; self.vy = abs(self.vy) + 30.0
+            elif self.y > SCREEN_SIZE - margin:
+                self.y = SCREEN_SIZE - margin; self.vy = -abs(self.vy) - 30.0
         return self.x, self.y
 
 
@@ -368,7 +393,7 @@ def screen_to_panel(points: np.ndarray, panel_size: int) -> np.ndarray:
 def make_dashboard(target_x: float, target_y: float, gimbal: Gimbal,
                    camera_view: np.ndarray, detection: Optional[Detection], state: str,
                    mode: str, tracking_error: Optional[float],
-                   centroid_error: Optional[float]) -> np.ndarray:
+                   centroid_error: Optional[float], frame_number: int) -> np.ndarray:
     """Build the side-by-side screen simulation and final camera-output view."""
     panel_w, panel_h = 640, 540
     screen = np.full((panel_h, panel_w, 3), (24, 25, 30), dtype=np.uint8)
@@ -407,7 +432,7 @@ def make_dashboard(target_x: float, target_y: float, gimbal: Gimbal,
     cv2.rectangle(camera, (348, 457), (633, 516), (18, 18, 18), -1)
     cv2.putText(camera, f"TRACKING ERROR  {tracking_text}", (360, 479), cv2.FONT_HERSHEY_SIMPLEX, .45, (0, 255, 255), 1, cv2.LINE_AA)
     cv2.putText(camera, f"CENTROID ERROR  {centroid_text}", (360, 501), cv2.FONT_HERSHEY_SIMPLEX, .40, (100, 255, 100), 1, cv2.LINE_AA)
-    cv2.putText(camera, f"{state}  |  {mode}", (14, 535), cv2.FONT_HERSHEY_SIMPLEX, .44, state_colour, 1, cv2.LINE_AA)
+    cv2.putText(camera, f"{state}  |  {mode}  |  Frame {frame_number}", (14, 535), cv2.FONT_HERSHEY_SIMPLEX, .44, state_colour, 1, cv2.LINE_AA)
     return np.hstack((screen, camera))
 
 
@@ -455,7 +480,7 @@ def run_simulation(seconds: float, show: bool, seed: Optional[int] = None,
             locked += 1; errors.append(tracking_error)
         if show:
             dashboard = make_dashboard(tx, ty, tracker.gimbal, frame, detection, tracker.state, target.mode,
-                                       tracking_error, centroid_error)
+                                       tracking_error, centroid_error, total + 1)
             cv2.imshow("FSOC - Screen and camera simulation (1-6 mode, q/Esc quit)", dashboard)
             key = cv2.waitKey(max(1, int(1000 / FPS))) & 0xFF
             if key in (ord("q"), 27): break
